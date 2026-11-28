@@ -312,7 +312,7 @@ def main():
         project_root
         / "trainings"
         / "Vit_V4_e128_b6_h4_p16_c2_o2"
-        / "adam_0.0003_mse_datt0.1_dmlp0.1"
+        / "adam_0.001_ReduceLROnPlateau_mse_bmvf_equal_datt0.1_dmlp0.1"
         / "best.pth"
     )
     #*#####################################
