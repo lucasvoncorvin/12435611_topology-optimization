@@ -1,75 +1,22 @@
 from time import time
+from pathlib import Path
+import logging
 
-from .models.ViTV1 import ViT_V1
-from .models.ViTV2 import ViT_V2
-from .models.ViTV3 import ViT_V3
-from .dataset import TODataset, Mode
-from .loss import CustomLoss, SinkhornDistance
 import torch
 import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import DataLoader
+from torch.utils.tensorboard import SummaryWriter
 
-from pathlib import Path
-import logging
-import dataclasses
-from dataclasses import dataclass
+from .dataset import TODataset, Mode, orientation_for_evaluation
+from .loss import BinaryMissmatchLoss, CustomLoss, ModularLoss, SinkhornDistance, VolumeFractionLoss
+from .utils import MODEL_REGISTRY, build_model, collate_samples
+from .model_types import ModelSpec, ModelTrainingModeConfig, Checkpoint, TrainingResults, TrainingConfig
+
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
 
-
-MODEL_REGISTRY = {
-    "vit_v1": ViT_V1,
-    "vit_v2": ViT_V2,
-    "vit_v3": ViT_V3
-}
-
-@dataclass
-class Hyperparameters:
-    n_epochs: int
-    embedding_dims: int
-    query_dims: int
-    n_attention_blocks: int
-    n_attention_heads: int
-    optimizer: str
-    learning_rate: float
-    loss: str
-    # batch_size ?
-    # n_training_samples ?
-    patch_size: int 
-
-@dataclass
-class ModelSpec:
-    model_name: str
-    embedding_dims: int
-    query_dims: int
-    n_attention_blocks: int
-    n_attention_heads: int
-    patch_size: int
-
-@dataclass
-class TrainingConfig:
-    optimizer: str
-    learning_rate: float
-    batch_size: int
-    loss: str
-    n_epochs: int # max number of epochs
-
-
-@dataclass
-class TrainingResults:
-    train_losses: list
-    validation_losses: list
-@dataclass
-class Checkpoint:
-    path: Path | None  # path to the checkpoint file, None if starting from scratch
-    model_spec: ModelSpec
-    training_config: TrainingConfig
-    epoch: int | None  # current epoch, None if starting from scratch
-    model_state_dict: dict | None  # none if starting from scratch
-    optimizer_state_dict: dict | None 
-    results: TrainingResults | None
 
 def plot_training_history(train_losses, validation_losses, path=None, show=True):
     import matplotlib.pyplot as plt
@@ -88,39 +35,7 @@ def plot_training_history(train_losses, validation_losses, path=None, show=True)
     if show:
         plt.show()
 
-def save_checkpoint(checkpoint: Checkpoint, plot: bool = False):
-    if checkpoint.path is None:
-        raise ValueError("Checkpoint path is None. Cannot save checkpoint.")
-    if checkpoint.results is None:
-        checkpoint.results = TrainingResults(train_losses=[], validation_losses=[])
-        logger.warning("Checkpoint results are None.")
-    checkpoint.path.parent.mkdir(parents=True, exist_ok=True)
-    logging.info(f"Saving checkpoint with to {checkpoint.path}")
-    torch.save({
-        "model_spec": dataclasses.asdict(checkpoint.model_spec),
-        "training_config": dataclasses.asdict(checkpoint.training_config),
-        "epoch": checkpoint.epoch,
-        "model_state_dict": checkpoint.model_state_dict,
-        "optimizer_state_dict": checkpoint.optimizer_state_dict,
-        "results": dataclasses.asdict(checkpoint.results),
-    }, checkpoint.path)
-    if plot:
-        plot_training_history(checkpoint.results.train_losses, checkpoint.results.validation_losses, path=checkpoint.path.with_suffix(".png"), show=False)
-    
-def load_checkpoint(filepath: Path, device = "cpu") -> Checkpoint:
-    # if model is checkpoint, load the checkpoint data
-    logging.info(f"Loading checkpoint from {filepath}")
-    checkpoint_data = torch.load(filepath, map_location=device)
-    checkpoint = Checkpoint(
-        path=filepath,
-        model_spec=ModelSpec(**checkpoint_data["model_spec"]),
-        training_config=TrainingConfig(**checkpoint_data["training_config"]),
-        epoch=checkpoint_data["epoch"],
-        model_state_dict=checkpoint_data["model_state_dict"],
-        optimizer_state_dict=checkpoint_data["optimizer_state_dict"],
-        results=TrainingResults(**checkpoint_data["results"])
-    )
-    return checkpoint
+
 
 def make_optimizer(optimizer_name: str):
     """Optimizer factory
@@ -135,6 +50,16 @@ def make_optimizer(optimizer_name: str):
         return optim.AdamW
     else:
         raise ValueError(f"Unsupported optimizer: {optimizer_name}")
+    
+def make_lr_scheduler(scheduler_name: str, optimizer: torch.optim.Optimizer, **kwargs):
+    """Learning rate scheduler factory
+    
+    returns the corresponding learning rate scheduler based on the scheduler_name provided.
+    """
+    if scheduler_name == "ReduceLROnPlateau":
+        return torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, **kwargs)
+    else:
+        raise ValueError(f"Unsupported learning rate scheduler: {scheduler_name}")
 
 def make_loss(loss_name: str, patch_size=None):
     """Loss function factory
@@ -165,6 +90,24 @@ def make_loss(loss_name: str, patch_size=None):
         if not patch_size:
             raise ValueError("patch_size must be provided for custom loss functions")
         return SinkhornDistance(patch_size=patch_size)
+    if loss_name.startswith("mse_binary_mismatch_"): # MSE loss combined with binary mismatch
+        weight_str = loss_name.split("_")[-1] 
+        if weight_str not in ["01", "02", "03", "04", "05", "06", "07", "08", "09"]:
+            raise ValueError(f"Invalid weight for mse_binary_mismatch: {weight_str}")
+        try:
+            weight = float(weight_str) / 10
+        except ValueError:
+            raise ValueError(f"Invalid weight for mse_binary_mismatch: {weight_str}")
+        return ModularLoss(
+            loss_fns=torch.nn.ModuleList([nn.MSELoss(), BinaryMissmatchLoss()]),
+            weights=[1-weight, weight]
+        )
+    if loss_name == "mse_bmvf_equal": # MSE loss combined with binary mismatch and volume fraction
+        return ModularLoss(
+            loss_fns=torch.nn.ModuleList([nn.MSELoss(), BinaryMissmatchLoss(), VolumeFractionLoss()]),
+            weights=[1/3, 1/3, 1/3]
+        )
+        
     else:
         raise ValueError(f"Unsupported loss function: {loss_name}")
 
@@ -184,15 +127,17 @@ def train(model: torch.nn.Module, dataloader: DataLoader, optimizer: torch.optim
             load = x[:, 1:5]
             target_volume_fraction = x[:, 0]
             loss = loss_fn(pred, y, load, target_volume_fraction)
+        elif isinstance(loss_fn, ModularLoss):
+            loss = loss_fn(pred.densities, y.densities, target_volume_fraction=x.volume_fractions)
         else:
-            loss = loss_fn(pred, y)
+            loss = loss_fn(pred.densities, y.densities)
         
         loss.backward()
         optimizer.step()
         optimizer.zero_grad() # zero the gradients again so they dont sum up
         
-        n_samples += x.shape[0]
-        total_loss += loss.item() * x.shape[0]
+        n_samples += x.stresses.shape[0]
+        total_loss += loss.item() * x.stresses.shape[0]
         
         
     return total_loss / n_samples
@@ -204,62 +149,113 @@ def validate(model: torch.nn.Module, dataloader: DataLoader, loss_fn, device):
     total_loss = 0
     
     with torch.no_grad():
-        for x, y in dataloader:
-            x = x.to(device)
-            y = y.to(device)
+        for batch_input, batch_output in dataloader:
+            x = batch_input.to(device)
+            y = batch_output.to(device)
 
             pred = model(x)
             if isinstance(loss_fn, CustomLoss):
-                load = x[:, 1:5]
-                target_volume_fraction = x[:, 0]
+                load = torch.stack([batch_input.load_positions, batch_input.load_vectors], dim=-1)
+                target_volume_fraction = batch_input.volume_fractions
                 loss = loss_fn(pred, y, load, target_volume_fraction)
+            elif isinstance(loss_fn, ModularLoss):
+                loss = loss_fn(pred.densities, y.densities, target_volume_fraction=x.volume_fractions)
             else:
-                loss = loss_fn(pred, y)
+                loss = loss_fn(pred.densities, y.densities)
             
-            n_samples += x.shape[0]
-            total_loss += loss.item() * x.shape[0]
+            n_samples += x.stresses.shape[0]
+            total_loss += loss.item() * x.stresses.shape[0]
         
     return total_loss / n_samples
 
-def optimize(checkpoint: Checkpoint, training_data_dir: Path, validation_data_dir: Path, training_subdir: Path | None = None):
+def log_validation_examples(writer, model, examples, epoch, device):
+    was_training = model.training
+    model.eval()
+    try:
+        with torch.no_grad():
+            predictions = model(examples[0].to(device)).densities.cpu()
+    finally:
+        model.train(was_training)
+
+    targets = examples[1].densities
+    writer.add_images("Validation/random_samples/prediction", predictions.unsqueeze(1), epoch)
+    writer.add_images("Validation/random_samples/absolute_error", (predictions - targets).abs().unsqueeze(1), epoch)
+    writer.add_histogram("Validation/random_samples/predicted_density", predictions, epoch)
+
+def optimize(checkpoint: Checkpoint, npz_path: Path, custom_training_subdir: Path | None = None):
     device = torch.accelerator.current_accelerator().type if torch.accelerator.is_available() else "cpu"
     logging.info(f"Using device: {device}")
     
+    # Data
     # prepare data loaders, loss function, model, and optimizer
     train_dataloader = DataLoader(
-        dataset=TODataset(training_data_dir, checkpoint.model_spec.patch_size),
-        batch_size=checkpoint.training_config.batch_size
+        dataset=TODataset(
+            npz_path,
+            Mode.TRAIN,
+            input_scaling=checkpoint.training_config.input_scaling,
+            orientation=checkpoint.training_config.orientation,
+        ),
+        batch_size=checkpoint.training_config.batch_size,
+        collate_fn=collate_samples,
+        shuffle=True,
     )
     validate_dataloader = DataLoader(
-        dataset=TODataset(validation_data_dir, checkpoint.model_spec.patch_size),
-        batch_size=checkpoint.training_config.batch_size
+        dataset=TODataset(
+            npz_path,
+            Mode.VALIDATE,
+            input_scaling=checkpoint.training_config.input_scaling,
+            orientation=orientation_for_evaluation(checkpoint.training_config.orientation),
+        ),
+        batch_size=checkpoint.training_config.batch_size,
+        collate_fn=collate_samples
     )
-    loss_fn = make_loss(checkpoint.training_config.loss, patch_size=checkpoint.model_spec.patch_size)
     
-    
+    # Loss
+    loss_fn = make_loss(checkpoint.training_config.loss, patch_size=checkpoint.model_spec.patch_size).to(device)
     
     # Model
-    vit = MODEL_REGISTRY[checkpoint.model_spec.model_name](
-        embedding_dims=checkpoint.model_spec.embedding_dims,
-        query_dims=checkpoint.model_spec.query_dims,
-        n_attention_blocks=checkpoint.model_spec.n_attention_blocks,
-        n_attention_heads=checkpoint.model_spec.n_attention_heads,
-        patch_size=checkpoint.model_spec.patch_size
-    ).to(device)
-    logging.info(f"Initialized ViT model with embedding_dims={checkpoint.model_spec.embedding_dims}, query_dims={checkpoint.model_spec.query_dims}, n_attention_blocks={checkpoint.model_spec.n_attention_blocks}, n_attention_heads={checkpoint.model_spec.n_attention_heads}, n_parameters={vit.n_weights}")
+    vit = build_model(checkpoint.model_spec).to(device)
+    
+    # extract dropout rates for logging purposes (they are not used for the older models)
+    attention_output_dropout_rate = getattr(vit, "attention_output_dropout_rate", 0.0)
+    mlp_output_dropout_rate = getattr(vit, "mlp_output_dropout_rate", 0.0)
+    attention_hidden_dropout_rate = getattr(vit, "attention_hidden_dropout_rate", 0.0)
+    
+    logging.info(f"""Initialized ViT model with 
+                 embedding_dims={checkpoint.model_spec.embedding_dims}, 
+                 query_dims={checkpoint.model_spec.query_dims}, 
+                 n_attention_blocks={checkpoint.model_spec.n_attention_blocks}, 
+                 n_attention_heads={checkpoint.model_spec.n_attention_heads}, 
+                 n_parameters={vit.n_weights}, 
+                 attention_output_dropout_rate={attention_output_dropout_rate},
+                 mlp_output_dropout_rate={mlp_output_dropout_rate},
+                 attention_hidden_dropout_rate={attention_hidden_dropout_rate}""")
     if checkpoint.model_state_dict is not None:
-        logging.info(f"Loading model state from checkpoint: {checkpoint.path}")
+        logging.info("Loading model state from checkpoint.")
         vit.load_state_dict(checkpoint.model_state_dict)
         
 
-
+    # Optimizer
     optimizer = make_optimizer(checkpoint.training_config.optimizer)(
         params=vit.parameters(),
         lr=checkpoint.training_config.learning_rate
     )
     if checkpoint.optimizer_state_dict is not None:
-        logging.info(f"Loading optimizer state from checkpoint: {checkpoint.path}")
+        logging.info("Loading optimizer state from checkpoint.")
         optimizer.load_state_dict(checkpoint.optimizer_state_dict)
+    lr_scheduler = None
+    if checkpoint.training_config.lr_scheduler is not None:
+        lr_scheduler = make_lr_scheduler(
+            checkpoint.training_config.lr_scheduler,
+            optimizer,
+            mode="min",
+            factor=0.5,
+            patience=30,
+            threshold=1e-3,
+            threshold_mode="rel",
+            cooldown=5,
+            min_lr=1e-6,
+        )    
     logging.info(f"Initialized optimizer {checkpoint.training_config.optimizer} with lr={checkpoint.training_config.learning_rate}")
     
     
@@ -270,31 +266,83 @@ def optimize(checkpoint: Checkpoint, training_data_dir: Path, validation_data_di
     model_dir = current_dir.parent / "trainings"
     # create subdirectory for current model and checkpoints by using the model name
     model_subdir = model_dir / vit.name()
-    if not training_subdir:
-        training_subdir = model_subdir / f"{checkpoint.training_config.optimizer}_{checkpoint.training_config.learning_rate}_{checkpoint.training_config.loss}"
+    if custom_training_subdir is not None:
+        model_subdir = custom_training_subdir
+    if not model_subdir.exists():
+        model_subdir.mkdir(parents=True, exist_ok=True)
+    scheduler_string = (
+        f"_{checkpoint.training_config.lr_scheduler}"
+        if checkpoint.training_config.lr_scheduler is not None else ""
+    )
+    training_subdir = model_subdir / (
+        f"{checkpoint.training_config.optimizer}"
+        f"_{checkpoint.training_config.learning_rate}"
+        f"{scheduler_string}"
+        f"_{checkpoint.training_config.loss}"
+        f"_datt{attention_output_dropout_rate}"
+        f"_dmlp{mlp_output_dropout_rate}"
+    )
     training_subdir.mkdir(parents=True, exist_ok=True)
     
-    train_losses = checkpoint.results.train_losses if checkpoint.results is not None else []
-    validation_losses = checkpoint.results.validation_losses if checkpoint.results is not None else []
+    train_losses = checkpoint.results.train_losses
+    validation_losses = checkpoint.results.validation_losses
+    
+    # select random examples from the validation dataset for TensorBoard visualization
+    example_indices = torch.randperm(
+        len(validate_dataloader.dataset),
+        generator=torch.Generator().manual_seed(42), # fix a seed for reproducibility
+    )[:16].tolist()
+    if not example_indices:
+        raise ValueError("Cannot select TensorBoard examples from an empty validation dataset.")
+    examples = collate_samples([
+        validate_dataloader.dataset[i]
+        for i in example_indices
+    ])
     
     # optimization loop
     start_epoch = len(train_losses)
-    for epoch in range(start_epoch + 1, checkpoint.training_config.n_epochs + 1):
-        start_time = time()
-        
-        train_loss = train(vit, train_dataloader, optimizer, loss_fn, device)
-        validation_loss = validate(vit, validate_dataloader, loss_fn, device)
-        
-        # store training history for reporting
-        train_losses.append(train_loss)
-        validation_losses.append(validation_loss)
-        
-        logger.info(f"Epoch: {epoch} | Time: {time() - start_time:.2f}s | Train Loss: {train_loss:.5f} | Validation Loss {validation_loss:.5f} | Delta {validation_loss-train_loss:.5f}")
-        
-        if epoch % 10 == 0:  # save checkpoint every 10 epochs
+    writer = SummaryWriter(
+        log_dir=training_subdir / "tensorboard",
+        purge_step=start_epoch +1
+    )
+    try:
+        writer.add_text("Validation/random_samples/indices", f"Validation indices: {example_indices}", 0)
+        writer.add_images("Validation/random_samples/target", examples[1].densities.unsqueeze(1), 0)
+        warmup_epochs = 10
+        best_validation_loss = min(validation_losses[warmup_epochs:], default=float("inf"))
+        early_stopping_patience = 100
+        early_stopping_best_loss = float("inf")
+        last_improvement_epoch = start_epoch
+        for past_epoch, past_loss in enumerate(validation_losses[warmup_epochs:], start=warmup_epochs + 1):
+            if past_loss < early_stopping_best_loss * (1 - 1e-3):
+                early_stopping_best_loss = past_loss
+                last_improvement_epoch = past_epoch
+        for epoch in range(start_epoch + 1, checkpoint.training_config.n_epochs + 1):
+            start_time = time() # for logging epoch duration
             
+            train_loss = train(vit, train_dataloader, optimizer, loss_fn, device)
+            validation_loss = validate(vit, validate_dataloader, loss_fn, device)
+            if epoch > warmup_epochs and lr_scheduler is not None:
+                lr_scheduler.step(validation_loss)
+            if epoch > warmup_epochs and validation_loss < early_stopping_best_loss * (1 - 1e-3):
+                early_stopping_best_loss = validation_loss
+                last_improvement_epoch = epoch
+            
+            # tensorboard logging for validation examples
+            if epoch % 10 == 0:
+                log_validation_examples(writer, vit, examples, epoch, device)
+            
+            # store training history for reporting
+            train_losses.append(train_loss)
+            validation_losses.append(validation_loss)
+            
+            writer.add_scalar("Loss/train", train_loss, epoch)
+            writer.add_scalar("Loss/validation", validation_loss, epoch)
+            
+            logger.info(f"Epoch: {epoch} | Time: {time() - start_time:.2f}s | Train Loss: {train_loss:.5f} | Validation Loss {validation_loss:.5f} | Delta {validation_loss-train_loss:.5f} | LR: {optimizer.param_groups[0]['lr']:.2e} | LR Scheduler: {checkpoint.training_config.lr_scheduler if checkpoint.training_config.lr_scheduler is not None else 'None'}")
+            
+            # some checkpoints at specific epochs
             checkpoint = Checkpoint(
-                path=training_subdir / f"epoch_{epoch}.pth",
                 model_spec=checkpoint.model_spec,
                 epoch=epoch,
                 model_state_dict=vit.state_dict(),
@@ -305,71 +353,74 @@ def optimize(checkpoint: Checkpoint, training_data_dir: Path, validation_data_di
                     validation_losses=validation_losses
                 ),
             )
-            # if epoch % 100 == 0:
-            #     # delete previous checkpoints that are not multiples of 100
-            #     logger.info(f"Deleting previous checkpoints that are not multiples of 100")
-            #     for file in training_subdir.glob("epoch_*.pth"):
-            #         epoch_num = int(file.stem.split("_")[1])
-            #         if epoch_num % 100 != 0:
-            #             file.unlink()
-            # if epoch % 1000 == 0:
-            #     logger.info(f"Deleting previous checkpoints that are not multiples of 1000")
-            #     # delete previous checkpoints that are not multiples of 1000
-            #     for file in training_subdir.glob("epoch_*.pth"):
-            #         epoch_num = int(file.stem.split("_")[1])
-            #         if epoch_num % 1000 != 0:
-            #             file.unlink()
+            checkpoint.save(training_subdir / "latest.pth")
+            # save every 50th epoch by default (to compare progress)
+            if epoch % 50 == 0:
+                epoch_checkpoint_path = training_subdir / f"epoch_{epoch}.pth"
+                logging.info("Saving checkpoint to %s", epoch_checkpoint_path)
+                checkpoint.save(epoch_checkpoint_path)
             
-            save_checkpoint(checkpoint)
+            # save best checkpoint based on validation loss
+            if validation_loss < best_validation_loss and epoch > warmup_epochs: # first 10 epochs are useless (i think)
+                best_validation_loss = validation_loss
+                best_checkpoint_path = training_subdir / "best.pth"
+                logging.info("Saving checkpoint to %s", best_checkpoint_path)
+                checkpoint.save(best_checkpoint_path)
+
+            if epoch > warmup_epochs and epoch - last_improvement_epoch >= early_stopping_patience:
+                logger.info(
+                    "Early stopping at epoch %s: validation loss has not improved "
+                    "meaningfully for %s epochs.",
+                    epoch, early_stopping_patience,
+                )
+                break
+            
+    finally:
+        writer.close()
         
-        
-    # save model as final checkpoint
-    checkpoint = Checkpoint(
-        path=training_subdir / f"{checkpoint.training_config.n_epochs}.pth",
-        model_spec=checkpoint.model_spec,
-        epoch=checkpoint.training_config.n_epochs,
-        model_state_dict=vit.state_dict(),
-        optimizer_state_dict=optimizer.state_dict(),
-        training_config=checkpoint.training_config,
-        results=TrainingResults(
-            train_losses=train_losses,
-            validation_losses=validation_losses
-        )
-    )
-    save_checkpoint(checkpoint, plot=True)
-    # plot_training_history(train_losses, validation_losses, path=training_subdir / "training_history.png")
-    
+            
     return checkpoint
 
 
 if __name__ == "__main__":
     
-    n_epochs = 1000
+    # TODO: define how many epochs to train for
+    n_epochs = 1000 
     
-    checkpoint_file = None # Path("trainings/ViT_V1_e4_q2_b1_h2_p8/adam_0.001_mse/epoch_10.pth") # None
+    # TODO: define checkpoint if necessary
+    checkpoint_file = None  # Path("trainings/ViT_V4_e128_b9_h4_p16_c2_o2/adam_0.0003_mse_datt0.1_dmlp0.1/epoch_60.pth") # None
+    
+    # ignore
+    custom_training_subdir: Path | None = None
     next_stage: TrainingConfig | None = None
+    # ignore
 
+    
     project_root = Path(__file__).parent.parent
-    training_data_dir = project_root / "data/labeled_data/train/augmented_mirrored"
-    validation_data_dir = project_root / "data/labeled_data/val/augmented_mirrored"
-
-    training_subdir = None # in case we need a specific subdirectory for this training run e.g. for multiple stages
-
+    npz_path = project_root / "data" / "processed" / "topopt_data.npz"
+    
     if checkpoint_file is not None:
+        # STARTS FROM A CHECKPOINT
+        # IF YOU WANT TO RESUME TRAINING WITH DIFFERENT CONFIGURATIONS,
+        # MAKE SURE TO DEFINE next_stage BELOW
+        
         if not checkpoint_file.exists():
             raise FileNotFoundError(f"Checkpoint file not found: {checkpoint_file}")
-        checkpoint = load_checkpoint(checkpoint_file)
-        training_subdir = checkpoint.path.parent
-        start_epoch = checkpoint.epoch if checkpoint.results is not None else 0
+        logging.info(f"Loading checkpoint from {checkpoint_file}")
+        checkpoint = Checkpoint.load(checkpoint_file)
+        start_epoch = checkpoint.epoch
         logger.info(f"Resuming training from epoch {start_epoch}")
 
+        # TODO: DEFINE next_stage IF YOU WANT TO CHANGE TRAINING CONFIGURATIONS
         # next_stage = TrainingConfig(
         #     n_epochs=n_epochs,
         #     batch_size=256,
         #     optimizer="adam",
         #     learning_rate=0.0003,
-        #     loss="custom_mse"
+        #     loss="mse"
         # )
+        
+        
         if next_stage is None:
             checkpoint.training_config.n_epochs = n_epochs
         else:
@@ -377,47 +428,51 @@ if __name__ == "__main__":
             checkpoint.optimizer_state_dict = None
 
             # Store a new stage in a nested directory below the parent checkpoint.
-            training_subdir = (
-                checkpoint.path.parent
-                / f"from_e{checkpoint.epoch}"
-                / (
-                    f"{checkpoint.training_config.optimizer}_"
-                    f"{checkpoint.training_config.learning_rate}_"
-                    f"{checkpoint.training_config.loss}"
-                )
-            )
+            custom_training_subdir = checkpoint_file.parent / f"from_{checkpoint.epoch}"
 
         assert start_epoch is not None and start_epoch < checkpoint.training_config.n_epochs
     else:
-        # initialize a new checkpoint if no checkpoint file is provided
+        # INITIALIZE A NEW CHECKPOINT IF NO CHECKPOINT FILE IS PROVIDED
+        
+        # todo: Define model
         model_spec = ModelSpec(
-            model_name="vit_v2",
+            model_name="vit_v4",
             embedding_dims=128,
-            query_dims=64,
-            n_attention_blocks=6, # layers, I dont know why I called them blocks
+            query_dims=128,
+            n_attention_blocks=6,
             n_attention_heads=4,
-            patch_size=8
+            patch_size=16,
+            patch_overlap=2,
+            training_mode_config=ModelTrainingModeConfig(
+                attention_output_dropout_rate=0.1,
+                mlp_output_dropout_rate=0.1,
+            ),
+            
         )
         
         assert model_spec.model_name in MODEL_REGISTRY.keys()
         
+        # todo: Define training configuration
         training_config = TrainingConfig(
             n_epochs=n_epochs,
             batch_size=256,
             optimizer="adam",
             learning_rate=0.001,
-            loss="mse",
+            loss="mse_bmvf_equal",
+            input_scaling="log1p",
+            orientation="normalized",
+            lr_scheduler="ReduceLROnPlateau"
         )
+        
+        # ignore, this is just initializing a new checkpoint
         checkpoint = Checkpoint(
-            path=None,
             epoch=0,
             model_spec=model_spec,
             model_state_dict=None,
             optimizer_state_dict=None,
             training_config=training_config,
-            results=None
         )
     
-
-    checkpoint = optimize(checkpoint, training_data_dir, validation_data_dir, training_subdir)    
+    
+    checkpoint = optimize(checkpoint, npz_path, custom_training_subdir=custom_training_subdir)
     

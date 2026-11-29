@@ -2,71 +2,140 @@
 
 This repository contains the project elaborate in the course "Applied Deep Learning" from the Technical University of Vienna.
 
-This README is also the Assignment 1 deliverable.
+## Assignments
 
-## Project Description and Type
-
-The goal of this project is to create a deep learning model for topology optimization.
-
-**Project Type:** "Bring your own method" (potentially even "beat the stars")
-
-## Topology Optimization and the Role of Deep Learning
-
-Very broadly speaking, topology optimization is a method commonly used in engineering to create the optimal shape of a structure given certain loads and constraints. 
-A typical example for this (which is also what will be addressed in this project) is a mechanical component, that should be designed to be as lightweight as possible while still being able to withstand the applied loads. I.e. the goal might be to minimize the amount of material used, maintaining a certain minimal stiffness. Or the other way around, maximizing stiffness (in the field of topology optimization this is often referred to as minimizing compliance), given a certain volume of material.
-
-While a lot of topology optimization types and methods exist, the basic idea is usually the same, namely iterative improvement based on some kind of computation or simulation. An example could be to start with an initial design, or fully filled volume. Then perform finite element analysis (FEA) or some other type of simulation is to compute the property of interest, e.g. mechanical stress (von Mises stress) within the structure. Given the results, the structure is modified. E.g. in low stress regions, material is removed. After that a new FEA is performed and this process is repeated iteratively until convergence. Other methods use gradient-based optimization or heuristic algorithms to guide the material distribution, but all require repeated and often costly evaluations of each iteration.
-
-In summary, classical topology optimization methods iteratively improve the design based on the results of some computation. However, these can be extremely computationally expensive. Additionally, given the iterative nature of the process, even efficient computation can amount to a long time throughout the whole optimization process. Finally convergence is not always guaranteed.
-
-Deep learning models may offer highly efficient alternative, as they may skip the whole iterative optimization process and directly predict the optimal design given the loads and constraints in real time (or at least very fast).
-
-## Literature and Approach
-
-Various approaches have been proposed for using deep learning in topology optimization, e.g. Convolutional NN [1], GANs [2] or Diffusion Models [3]. A foundation modelhas also been published in [7], which is based on a diffusion model.
-
-My approach in this project will be to implement a transformer based model for directly predicting the optimal design from the inputs. This idea has not been explored extensively in the literature so far. In fact, I found very little prior work, mainly from a single group of researchers at The University of North Carolina at Charlotte. They have published two papers on this topic, one being the evolution of the previous one. The articles are [4] and [5]. However, they dont reveal details on their specific architecture and hyperparamenter. A framework for transformers on images (Vision Transformer, ViT) has already been introduced by Dosovitskiy et al. in [6] which has been the basis for the transformers for topology optimization in the aforementioned papers.
-
-My approach will be to start with a basic Vision Transformer architecture and adapt it to the specific requirements of topology optimization. The plan is to start out similar to the model proposed in [5], which is also a ViT taking loads, BCs, volume fraction, stress distribution and strain energy density as inputs. Material properties will not be included as I will assume isotropic and homogeneous material for simplicity, however, this would be a interesting topic for future exploration.
-Creating this model will give me some experience which will be the basis for further exploration. Potential variation I have in mind are:
-- Wasserstein loss function (also known as Earth Mover's Distance, penalizes not only the pixel-wise differences but also the overall spatial distribution of the predicted and target topologies, which can lead to more realistic and spatially coherent predictions)
-- Convolutional enhancements (Integrating convolutional layers in series or in parallel with the transformer layers to capture features of the stres and strain energy distributions)
-- Maybe a well thought out custom fingerprint for the input data to avoid computing the full stress and strain energy distributions and saving even more time
-- ... (Many ideas will come up during the exploration)
+- [Assignment 1](assignments/Assignment1.md)
+- [Assignment 2](assignments/Assignment2.md)
 
 
-## Data Set
+## Get started
 
-My goal is to compare my results to the results in papers [4] and [5]. Therefore, I have contacted the authors to request access to their data set for a fair comparison. However, since I cannot rely on this I created my own dataset already similar to the one described in [5] (see: `generate_data.py`) using the topology optimization library [topoptlab](https://github.com/stefanhiemer/topoptlab).
+To get started with this project, follow these steps:
 
-The dataset consists of 10000 samples of optimized topologies on a 64x64 grid given boundary conditions and a load. They where generated similar to [5] by randomly choosing between 1 and 4 predefined boundary conditions, a unit load applied on a random free boundary node, sampled from 6 equally spaced load directions. Furthermore a volume fraction, which is a optimization parameter, is randomly chosen between 0.3 and 0.5.
-These parameters where used to create compute the optimized topology as well as a von-Mises stress, and strain energy density distribution. The resulting data is stored in the CSV file on my local machine. The data will furthermore be augmented by mirroring and rotating to encourage equivariance of the model.
+1. Clone the repository:
+```bash
+git clone https://github.com/lucasvoncorvin/12435611_topology-optimization.git
+cd 12435611_topology-optimization
+```
 
-## Timeline
+1. Create a virtual environment:
+```bash
+python -m venv venv
+source venv/bin/activate
+```
 
-| Task | Date | Notes |
-|------|----------|-----|
-| Implement Vision Transformer model | end of october | First need to learn about transformers and ViT architecture |
-| Try to get initial results with basic ViT | start of november | - |
-| Explore architectural modifications | until december | wasserstein loss, convolutional enhancements, custom fingerprints |
-| Hyperparameter tuning | december - deadline | - |
-| Documentation and reporting of results | december - deadline | Report will be done parallel to the experiments |
+1. Install the required dependencies:
+```bash
+pip install -r requirements.txt
+```
 
-## Citations
+1. Run the Jupyter notebook for the demo:
+```bash
+jupyter notebook
+```
+Then open the provided notebook to try out the model.
 
-Articles referenced in this README:
+### Generating Training Data
 
-- **[1]** Sosnovik, I. and Oseledets, I. (2018). *[Neural Networks for Topology Optimization](
-https://doi.org/10.48550/arXiv.1709.09578)*.
+Before you can train any model, you need to generate training data. The script for generating the raw training data is located at `src/generate_data.py`. You can run it with the following command:
+```bash
+python -m data.generate_data
+```
+This will create 30 000 samples of training data and store them in the `raw_data` directory as a CSV file named `topopt_data.csv`. (Data quality was reviewed in a best effort manner, but no formal validation was performed, since this project is about the model rather than the dataset. See project type in [Assignment1.md](assignments/Assignment1.md)). 
 
-- **[2]** Zhenguo Nie et al. (2020). *[TopologyGAN: Topology Optimization using Generative Adversarial Networks Based on Physical Fields Over the Initial Domain](https://doi.org/10.48550/arXiv.2003.04685)*.
+Generating 30000 samples can take a day or two, so feel free to adjust the number of samples in `src/generate_data.py` if you want to generate a smaller dataset for testing purposes.
 
-- **[3]** Francois Mazé and Faez Ahmed (2022). *[Diffusion Models Beat GANs on Topology Optimization](https://doi.org/10.48550/arXiv.2208.09591)*.
 
-- **[4]** Aaron Lutheran, Srijan Das and Alireza Tabarraei (Sept. 2025). *[Tansformer-based Topology Optimization](https://doi.org/10.48550/arXiv.2509.05800)*.
+To improve handling of the data a second script is provided in `data/process_csv.py`. You can run it with the following command:
+```bash
+python -m data.process_csv
+```
+This script will process the raw data in the csv file generated by `data/generate_data.py` and create a .npz binary file that can be loaded with the load_samples() function in `data/utils.py` file.
 
-- **[5]** Aaron Lutheran, Srijan Das and Alireza Tabarraei (May 2026). *[Physics-informed transformer for real-time high-fidelity topology optimization](https://doi.org/10.1007/s00158-026-04342-6)*.
+There is also a augmentation script provided in `data/augment_data.py`. However, this is a relique from earlier stages of the project and is not actively used or tested, since data augmentation is now performed online in the data loader. I left it so it can be used to generate bigger datasets if needed.
 
-- **[6]** Dosovitskiy et al. (Oct. 2020). *[An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale](https://doi.org/10.48550/arXiv.2010.11929)*.
+### Training a Model
 
-- **[7]** Amin Heyrani Nobari, Lyle Regenwetter, Cyril Picard, Ligong Han and Faez Ahmed (2025). *[Optimize Any Topology: A Foundation Model for Shape- and Resolution-Free Structural Topology Optimization](https://doi.org/10.48550/arXiv.2510.23667)*.
+The script for training a model is located at `src/train.py`. The main function in `src/train.py` is responsible for initializing defining the model object and the training configurations. 
+The model classes are defined in src/models/
+
+You can run the training with the following command:
+```bash
+python -m src.train
+```
+
+This will create a directory in the `trainings` with a unique name corresponding to the model definition, and another subdirectory with a name corresponding to the specific training run, where all checkpoints and logs will be stored.
+
+E.g. "trainings/Vit_V4_e128_b6_h4_p16_c2_o2/adam_0.001_ReduceLROnPlateau_mse_bmvf_equal_datt0.1_dmlp0.1"
+
+Here for the model directory name:
+    - ViT_V4: V4 version of the Vision Transformer model as defined in `src/models/`
+    - e128: embedding dimension of 128
+    - b6: 6 attention blocks (layers)
+    - h4: 4 attention heads
+    - p16: patch size of 16
+    - c2: 2 channels of the input image (1 for stress and 1 for strain energy)
+    - o2: overlap of the patches
+
+An example of the training run directory name:
+    - adam_0.001: optimizer and base learning rate
+    - ReduceLROnPlateau: learning rate scheduler if available
+    - mse_bmvf_equal: loss function (here MSE + Binary Mismatch + Volume Fraction Error with equal weights, I defined this myself, for the losses look at src/losses.py and the naming at the make_loss function in train.py)
+    - datt0.1: dropout in attention layers with dropout rate 0.1
+    - dmlp0.1: dropout in MLP layers with dropout rate 0.1
+
+
+
+### Evaluating the Model
+
+The script for evaluating a trained model is located at `src/eval.py`. Set the appropriate checkpoint file and dataset (Validation, Test) in the main function of the file before running it. You can run it with the following command:
+```bash
+python -m src.eval
+```
+
+This will create a JSON file containing the the key metrics:
+    - Compliance Error (non-binary densities)
+    - Compliance Error (binary densities)
+    - Volume Fraction Error
+    - Density Error 
+    - TODO: WHAT ELSE IS MISSING HERE
+
+
+Then use src/eval.ipynb to analyze the evaluation results and visualize the key metrics and model predictions.
+
+
+## File Structure
+
+The main project files are organized as follows:
+
+```
+assignments/
+    Assignment1.md
+    Assignment2.md
+data/
+    generate_data.py       # Generate raw training data
+    process_csv.py         # Convert CSV data to an NPZ archive
+    augment_data.py        # Optional offline augmentation
+    utils.py               # Data loading utilities
+    visualize_samples.ipynb # Jupyter notebook for visualizing raw data samples
+    raw_data/              # Generated CSV data
+    processed/             # Generated NPZ data
+src/
+    models/                # Vision Transformer versions and model utilities
+    dataset.py             # Pytorch Dataset class used for training and evaluation
+    model_types.py         # Dataclasses and type definitions
+    inference.py           # Inference functions
+    loss.py                # Custom loss functions
+    train.py               # Training script
+    eval.py                # Evaluation script
+    eval.ipynb             # Notebook for analyzing evaluation results
+    publish_model.py       # Script for publishing a checkpoint to GitHub Releases
+    utils.py
+tests/                    # Tests for the dataset, inference, evaluation, and models
+trainings/                # Generated checkpoints and training logs
+demo.ipynb                # Demo notebook for running inference with a published model
+requirements.txt
+pyproject.toml
+uv.lock
+README.md
+```
