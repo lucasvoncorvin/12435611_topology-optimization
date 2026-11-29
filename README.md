@@ -10,7 +10,9 @@ This repository contains the project elaborate in the course "Applied Deep Learn
 
 ## Get started
 
-To get started with this project, follow these steps:
+### Quick Start
+
+For quickly setting up and getting to know this project, follow these steps:
 
 1. Clone the repository:
 ```bash
@@ -33,7 +35,7 @@ pip install -r requirements.txt
 ```bash
 jupyter notebook
 ```
-Then open the provided notebook to try out the model.
+Then open the demo.ipynb notebook in the root directory to try out the model.
 
 ### Generating Training Data
 
