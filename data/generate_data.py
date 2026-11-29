@@ -25,7 +25,7 @@ N_PROCESSES = 6
 
 def generate_data():
     
-    n_samples = 2
+    n_samples = 30000
     
     # build catalog of possible boundary conditions once in the beginning
     bc_catalog = _build_bc_catalog()

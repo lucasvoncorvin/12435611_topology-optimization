@@ -300,11 +300,11 @@ def same_weights(a: dict | None, b: dict | None) -> bool:
 
 
 def main():
-    """Main function for evaluating the model."""
     project_root = Path(__file__).parent.parent
     n_samples = None
     
     
+    # TODO: Set the dataset and checkpoint path for evaluation
     #*#####################################
     # n_samples = 250  # comment this line to use all samples
     mode = Mode.TEST # TEST, VALIDATE
@@ -359,7 +359,7 @@ def main():
     
     # define the path to save the evaluation results
     sample_limit = "all" if sample_ids is None else len(sample_ids)
-    save_path = eval_dir / f"eval_epoch{checkpoint.epoch}_{sample_limit}.json"
+    save_path = eval_dir / f"eval_epoch{checkpoint.epoch}_{sample_limit}_{mode}.json"
     
     # evaluate the model on the selected samples and save the evaluation results
     res: ModelEvaluation = evaluate_model(

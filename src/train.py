@@ -384,8 +384,10 @@ def optimize(checkpoint: Checkpoint, npz_path: Path, custom_training_subdir: Pat
 
 if __name__ == "__main__":
     
-    n_epochs = 1000
+    # TODO: define how many epochs to train for
+    n_epochs = 1000 
     
+    # TODO: define checkpoint if necessary
     checkpoint_file = None  # Path("trainings/ViT_V4_e128_b9_h4_p16_c2_o2/adam_0.0003_mse_datt0.1_dmlp0.1/epoch_60.pth") # None
     
     # ignore
@@ -393,10 +395,15 @@ if __name__ == "__main__":
     next_stage: TrainingConfig | None = None
     # ignore
 
+    
     project_root = Path(__file__).parent.parent
     npz_path = project_root / "data" / "processed" / "topopt_data.npz"
     
     if checkpoint_file is not None:
+        # STARTS FROM A CHECKPOINT
+        # IF YOU WANT TO RESUME TRAINING WITH DIFFERENT CONFIGURATIONS,
+        # MAKE SURE TO DEFINE next_stage BELOW
+        
         if not checkpoint_file.exists():
             raise FileNotFoundError(f"Checkpoint file not found: {checkpoint_file}")
         logging.info(f"Loading checkpoint from {checkpoint_file}")
@@ -404,6 +411,7 @@ if __name__ == "__main__":
         start_epoch = checkpoint.epoch
         logger.info(f"Resuming training from epoch {start_epoch}")
 
+        # TODO: DEFINE next_stage IF YOU WANT TO CHANGE TRAINING CONFIGURATIONS
         # next_stage = TrainingConfig(
         #     n_epochs=n_epochs,
         #     batch_size=256,
@@ -411,6 +419,8 @@ if __name__ == "__main__":
         #     learning_rate=0.0003,
         #     loss="mse"
         # )
+        
+        
         if next_stage is None:
             checkpoint.training_config.n_epochs = n_epochs
         else:
@@ -422,7 +432,9 @@ if __name__ == "__main__":
 
         assert start_epoch is not None and start_epoch < checkpoint.training_config.n_epochs
     else:
-        # initialize a new checkpoint if no checkpoint file is provided
+        # INITIALIZE A NEW CHECKPOINT IF NO CHECKPOINT FILE IS PROVIDED
+        
+        # todo: Define model
         model_spec = ModelSpec(
             model_name="vit_v4",
             embedding_dims=128,
@@ -440,6 +452,7 @@ if __name__ == "__main__":
         
         assert model_spec.model_name in MODEL_REGISTRY.keys()
         
+        # todo: Define training configuration
         training_config = TrainingConfig(
             n_epochs=n_epochs,
             batch_size=256,
@@ -450,6 +463,8 @@ if __name__ == "__main__":
             orientation="normalized",
             lr_scheduler="ReduceLROnPlateau"
         )
+        
+        # ignore, this is just initializing a new checkpoint
         checkpoint = Checkpoint(
             epoch=0,
             model_spec=model_spec,
@@ -458,6 +473,6 @@ if __name__ == "__main__":
             training_config=training_config,
         )
     
-
+    
     checkpoint = optimize(checkpoint, npz_path, custom_training_subdir=custom_training_subdir)
     
