@@ -1,3 +1,9 @@
+from topoptlab.fem import assemble_matrix, create_matrixinds
+from topoptlab.elements.linear_elasticity_2d import lk_linear_elast_2d
+from topoptlab.elements.bilinear_quadrilateral import bmatrix, create_edofMat
+from topoptlab import topology_optimization
+from scipy.sparse.linalg import spsolve
+import numpy as np
 import csv
 import os
 from functools import partial
@@ -11,64 +17,61 @@ for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(_var, "1")
 #!#####
 
-import numpy as np
-from scipy.sparse.linalg import spsolve
 
-from topoptlab import topology_optimization
-from topoptlab.elements.bilinear_quadrilateral import bmatrix, create_edofMat
-from topoptlab.elements.linear_elasticity_2d import lk_linear_elast_2d
-from topoptlab.fem import assemble_matrix, create_matrixinds
-
-N_ELEMENTS_PER_EDGE = 64 # Number of elements along one edge of the square domain
+N_ELEMENTS_PER_EDGE = 64  # Number of elements along one edge of the square domain
 EDGE_LENGTH = N_ELEMENTS_PER_EDGE + 1
 N_PROCESSES = 6
 
+
 def generate_data():
-    
+
     n_samples = 30000
-    
+
     # build catalog of possible boundary conditions once in the beginning
     bc_catalog = _build_bc_catalog()
-    
+
     # set output directory and file for storing generated data
-    output_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "raw_data")
+    output_dir = os.path.join(os.path.dirname(
+        os.path.abspath(__file__)), "raw_data")
     os.makedirs(output_dir, exist_ok=True)
     output_file = os.path.join(output_dir, "topopt_data.csv")
-    
-    
+
     # check if output file already exists, so we don't accidentally overwrite existing data
     if os.path.exists(output_file):
         print(f"File {output_file} already exists.")
         print(f"Data will be appended to the existing file.")
-        input("Press Enter to continue and append data to the existing file...")  # wait for user input before appending to the existing file
+        # wait for user input before appending to the existing file
+        input("Press Enter to continue and append data to the existing file...")
     else:
         # create csv with header row
         print(f"Creating new output file {output_file}.")
         with open(output_file, "w", newline="") as csvfile:
             csvwriter = csv.writer(csvfile, delimiter=";")
-            csvwriter.writerow(["stresses", "strain_energy_densities", "fixed_dofs", "f", "volfrac", "densities"])
+            csvwriter.writerow(
+                ["stresses", "strain_energy_densities", "fixed_dofs", "f", "volfrac", "densities"])
 
-    
-    #! Parallel computationstuff was AI aided  
-    
+    #! Parallel computationstuff was AI aided
+
     # one distinct random seed per sample, so the parallel workers never produce duplicate samples
     seeds = np.random.SeedSequence().generate_state(n_samples)
-    
+
     # samples are computed in parallel worker processes; only this (main) process writes to the csv
     with Pool(processes=N_PROCESSES) as pool:
         for i, (row, optimization_time, fem_time) in enumerate(pool.imap_unordered(partial(_generate_sample_safe, output_file=output_file, bc_catalog=bc_catalog), seeds)):
             # a failed sample (e.g. MemoryError) is skipped and logged instead of aborting the whole run
             if row is None:
-                print(f"Sample {i+1}/{n_samples} FAILED and was skipped (seed {optimization_time}): {fem_time}")
+                print(
+                    f"Sample {i+1}/{n_samples} FAILED and was skipped (seed {optimization_time}): {fem_time}")
                 continue
-            
+
             # append data to csv
             with open(output_file, "a", newline="") as csvfile:
                 csvwriter = csv.writer(csvfile, delimiter=";")
                 csvwriter.writerow(row)
-            
+
             print(f"Sample {i+1}/{n_samples} generated in {optimization_time + fem_time:.2f} seconds. (Optimization: {optimization_time:.2f}, FEM: {fem_time:.2f})")
     #!####
+
 
 def _generate_sample_safe(seed, output_file, bc_catalog):
     # I ran out of RAM some times, so this wrapper ensures that the whole process doesn't crash and logs the error instead
@@ -77,39 +80,45 @@ def _generate_sample_safe(seed, output_file, bc_catalog):
     except Exception as e:
         return None, seed, f"{type(e).__name__}: {e}"
 
+
 def _generate_sample(seed, output_file, bc_catalog):
     np.random.seed(seed)
     start_time = time()
-    
+
     # get random parameters
     fixed_dofs, fixed_nodes = _sample_fixed_dofs(bc_catalog)
     f, load_node = _sample_f(fixed_nodes)
     bcs = _get_bcs(f, fixed_dofs)
     volfrac = _sample_volfrac()
-    
+
     densities = _generate_topology(bcs, volfrac, output_file)
-    
+
     optimization_finished_time = time()
-    
-    stresses, strain_energy_density = _generate_stress_and_strain_distribution(bcs)
-    
+
+    stresses, strain_energy_density = _generate_stress_and_strain_distribution(
+        bcs)
+
     end_time = time()
-    
+
     # store the load  as [node index, fx, fy] for the CSV file
-    load = [int(load_node), float(f[2 * load_node, 0]), float(f[2 * load_node + 1, 0])]
-    
-    row = [stresses.tolist(), strain_energy_density.tolist(), fixed_dofs, load, volfrac, densities.tolist()]
+    load = [int(load_node), float(f[2 * load_node, 0]),
+            float(f[2 * load_node + 1, 0])]
+
+    row = [stresses.tolist(), strain_energy_density.tolist(),
+           fixed_dofs, load, volfrac, densities.tolist()]
     return row, optimization_finished_time - start_time, end_time - optimization_finished_time
-        
+
+
 def _sample_f(fixed_nodes):
     """
     Return a randomly sampled load corresponding to the degrees of freedom not fixed by the boundary conditions.
     """
     # sample from angle
-    angle = np.random.randint(0, 6) * (np.pi / 3) # 6 evenly distributed directions
-    force_vector = np.array([np.cos(angle), np.sin(angle)]) # always unit magnitude
-    
-    
+    # 6 evenly distributed directions
+    angle = np.random.randint(0, 6) * (np.pi / 3)
+    # always unit magnitude
+    force_vector = np.array([np.cos(angle), np.sin(angle)])
+
     #! Code snippet created by AI resolving a bug I had
     # select a random boundary node that is not fixed by the boundary conditions
     # node index = EDGE_LENGTH * x + y
@@ -120,39 +129,40 @@ def _sample_f(fixed_nodes):
         if x in (0, EDGE_LENGTH - 1) or y in (0, EDGE_LENGTH - 1)
     }
     #!######
-    
-    
+
     available_nodes = sorted(boundary_nodes - set(fixed_nodes))
     selected_node = np.random.choice(available_nodes)
-    
-    # assign the force vector to the selected node / dofs 
-    f = np.zeros(((EDGE_LENGTH * EDGE_LENGTH * 2),1))
-    f[2 * selected_node] = force_vector[0] 
+
+    # assign the force vector to the selected node / dofs
+    f = np.zeros(((EDGE_LENGTH * EDGE_LENGTH * 2), 1))
+    f[2 * selected_node] = force_vector[0]
     f[2 * selected_node + 1] = force_vector[1]
-    
+
     return f, selected_node
-    
-def _build_bc_catalog() -> list:   
-    
+
+
+def _build_bc_catalog() -> list:
+
     last = EDGE_LENGTH - 1
     mid = EDGE_LENGTH // 2
     first_half = range(mid)  # 0 .. mid - 1
     second_half = range(mid, EDGE_LENGTH)  # mid .. last
 
-
     # topoptlab numbers nodes column-wise: node = EDGE_LENGTH * x + y,
     # with x from left (0) to right and y from top (0) to bottom
+
     def node(x: int, y: int) -> int:
-            return EDGE_LENGTH * x + y
-    
-    
+        return EDGE_LENGTH * x + y
+
     # possible fixed nodes
-    top_left_point = [node(0, 0), node(1, 0)] # two nodes, to avoid rotational dof
-    top_middle_point = [node(mid, 0), node(mid - 1, 0)] # use both middle point
-    top_right_point = [node(last, 0), node(last - 1, 0)] 
-    left_middle_point = [node(0, mid), node(0, mid - 1)] 
-    right_middle_point = [node(last, mid), node(last, mid - 1)] 
-    bottom_left_point = [node(0, last), node(1, last)] 
+    # two nodes, to avoid rotational dof
+    top_left_point = [node(0, 0), node(1, 0)]
+    top_middle_point = [node(mid, 0), node(mid - 1, 0)
+                        ]  # use both middle point
+    top_right_point = [node(last, 0), node(last - 1, 0)]
+    left_middle_point = [node(0, mid), node(0, mid - 1)]
+    right_middle_point = [node(last, mid), node(last, mid - 1)]
+    bottom_left_point = [node(0, last), node(1, last)]
     bottom_middle_point = [node(mid, last), node(mid - 1, last)]
     bottom_right_point = [node(last, last), node(last - 1, last)]
     top_left_edge = [node(x, 0) for x in first_half]
@@ -167,9 +177,7 @@ def _build_bc_catalog() -> list:
     bottom_edge = bottom_left_edge + bottom_right_edge
     left_edge = left_top_edge + left_bottom_edge
     right_edge = right_top_edge + right_bottom_edge
-    
-    
-    
+
     # create mapping for sampling
     bc_mapping = {
         1: top_left_point,
@@ -193,7 +201,7 @@ def _build_bc_catalog() -> list:
         19: left_edge,
         20: right_edge
     }
-    
+
     # create a catalog of all possible combinations of boundary conditions
     bc_catalog = set()
     for n_boundary_conditions in range(1, 5):
@@ -203,57 +211,61 @@ def _build_bc_catalog() -> list:
                 fixed_nodes.update(bc_mapping[bc_idx])
             bc_catalog.add(tuple(sorted(fixed_nodes)))
 
-    
     # exclude combination where all sides are fully fixed
-    bc_catalog = bc_catalog - {tuple(sorted(top_edge + bottom_edge + left_edge + right_edge))}
-    
+    bc_catalog = bc_catalog - \
+        {tuple(sorted(top_edge + bottom_edge + left_edge + right_edge))}
+
     return sorted(bc_catalog)
+
 
 def _sample_fixed_dofs(bc_catalog: list) -> tuple[list[int], set[int]]:
     """
     Return a list with the indices of the fixed degrees of freedom based on randomly sampled boundary conditions.
     """
-    
-    # note: dof index = 2 * node index for x displacement, 2 * node index + 1 for y displacement 
+
+    # note: dof index = 2 * node index for x displacement, 2 * node index + 1 for y displacement
 
     # sample from the boundary condition catalog
     fixed_dofs = set()
     fixed_nodes = set()
     bc_idx = np.random.randint(0, len(bc_catalog))
     bc = bc_catalog[bc_idx]
-    fixed_dofs.update([2 * node for node in bc]) # x
-    fixed_dofs.update([2 * node + 1 for node in bc]) # y
+    fixed_dofs.update([2 * node for node in bc])  # x
+    fixed_dofs.update([2 * node + 1 for node in bc])  # y
     fixed_nodes.update(bc)
-    
+
     fixed_dofs = list(fixed_dofs)  # convert set to list for further processing
-    
+
     return fixed_dofs, fixed_nodes
-    
+
+
 def _get_bcs(f, fixed_dofs) -> Callable:
     u = np.zeros(((EDGE_LENGTH * EDGE_LENGTH * 2), 1))
     dofs = np.arange(EDGE_LENGTH * EDGE_LENGTH * 2)
-    
+
     # define the boundary conditions function called in topology_optimization.main()
     def bcs_fun(
-        nelx: int, 
+        nelx: int,
         nely: int,
-        ndof: int, 
+        ndof: int,
         **kwargs: Any
-    ) -> Tuple[np.ndarray,np.ndarray,np.ndarray,np.ndarray,None]:
-        return u,f,fixed_dofs,np.setdiff1d(dofs,fixed_dofs),None
-    
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, None]:
+        return u, f, fixed_dofs, np.setdiff1d(dofs, fixed_dofs), None
+
     return bcs_fun
+
 
 def _sample_volfrac():
     return np.random.uniform(0.3, 0.5)  # range as in paper
+
 
 def _generate_topology(
     bcs: Callable,
     volfrac: float,
     output_file: str,
-):  
-    rmin = 1.5 # Minimum radius for the filter, i.e. the size of the neighborhood used for sensitivity filtering
-    
+):
+    rmin = 1.5  # Minimum radius for the filter, i.e. the size of the neighborhood used for sensitivity filtering
+
     # +------------------+-------+-----------+---------------------------------------------+
     # | Key              | Type  | Default   | Description                                 |
     # +------------------+-------+-----------+---------------------------------------------+
@@ -274,7 +286,7 @@ def _generate_topology(
         "output_movie": False,
         "verbosity": 20
     }
-    
+
     x, obj = topology_optimization.main(
         nelx=N_ELEMENTS_PER_EDGE,
         nely=N_ELEMENTS_PER_EDGE,
@@ -282,10 +294,11 @@ def _generate_topology(
         rmin=rmin,
         bcs=bcs,
         output_kw=output_kw,
-        optimizer="oc", #! optimality criteria: ~3x cheaper per iteration than MMA for a single volume constraint
-        lin_solver_kw={"name": "cvxopt-cholmod"} #! sparse Cholesky: ~3x faster than scipy-direct (SuperLU)
+        optimizer="oc",  # ! optimality criteria: ~3x cheaper per iteration than MMA for a single volume constraint
+        # ! sparse Cholesky: ~3x faster than scipy-direct (SuperLU)
+        lin_solver_kw={"name": "cvxopt-cholmod"}
     )
-    
+
     return x
 
 
@@ -307,17 +320,20 @@ def _generate_stress_and_strain_distribution(bcs) -> tuple[np.ndarray, np.ndarra
     fixed = np.asarray(fixed, dtype=int)
     free = np.asarray(free, dtype=int)
 
-    element_matrix = lk_linear_elast_2d(E=1.0, nu=0.3, plane_stress=True, l=np.array([1.0, 1.0]))
+    element_matrix = lk_linear_elast_2d(
+        E=1.0, nu=0.3, plane_stress=True, l=np.array([1.0, 1.0]))
     edof_mat, _, _, _, _ = create_edofMat(nelx=nelx, nely=nely, nnode_dof=2)
     i_k, j_k = create_matrixinds(edofMat=edof_mat, mode="full")
 
     solid_scale = np.ones(edof_mat.shape[0], dtype=float)
     s_k = element_matrix[None, :, :] * solid_scale[:, None, None]
-    k_global = assemble_matrix(sK=s_k.reshape(s_k.size), iK=i_k, jK=j_k, ndof=ndof, solver="scipy-direct", springs=None)
+    k_global = assemble_matrix(sK=s_k.reshape(
+        s_k.size), iK=i_k, jK=j_k, ndof=ndof, solver="scipy-direct", springs=None)
 
     k_reduced = k_global[free, :][:, free]
     rhs_reduced = f[free, 0]
-    u_reduced = spsolve(k_reduced.tocsc(), rhs_reduced) #! sparse solve instead of dense (~25x faster, same result)
+    # ! sparse solve instead of dense (~25x faster, same result)
+    u_reduced = spsolve(k_reduced.tocsc(), rhs_reduced)
     u = np.zeros((ndof, 1), dtype=float)
     u[free, 0] = u_reduced
 
@@ -353,6 +369,8 @@ def _generate_stress_and_strain_distribution(bcs) -> tuple[np.ndarray, np.ndarra
     return von_mises.reshape(nely, nelx), strain_energy_density.reshape(nely, nelx)
 
 # ! AI created function
+
+
 def _element_field_to_image(values: np.ndarray, n_components: int = 1) -> np.ndarray:
     """
     Convert a flat element field in topoptlab ordering (element = elx * nely + ely)
@@ -364,6 +382,8 @@ def _element_field_to_image(values: np.ndarray, n_components: int = 1) -> np.nda
     return image[..., 0] if n_components == 1 else image
 
 # ! AI created function
+
+
 def visualize_row(csv_file: str, row_index: int = 0, save_path: str | None = None):
     """
     Plot the von Mises stress, strain energy density, boundary conditions/load
@@ -413,18 +433,22 @@ def visualize_row(csv_file: str, row_index: int = 0, save_path: str | None = Non
         return LogNorm(vmin=max(positive.min(), positive.max() * 1e-6), vmax=positive.max())
 
     ax = axes[0, 0]
-    im = ax.imshow(von_mises, cmap="jet", extent=extent, norm=_positive_log_norm(von_mises))
+    im = ax.imshow(von_mises, cmap="jet", extent=extent,
+                   norm=_positive_log_norm(von_mises))
     ax.set_title("Von Mises stress (solid domain, log)")
     fig.colorbar(im, ax=ax, fraction=0.046)
 
     ax = axes[0, 1]
-    im = ax.imshow(sed, cmap="inferno", extent=extent, norm=_positive_log_norm(sed))
+    im = ax.imshow(sed, cmap="inferno", extent=extent,
+                   norm=_positive_log_norm(sed))
     ax.set_title("Strain energy density (solid domain, log)")
     fig.colorbar(im, ax=ax, fraction=0.046)
 
     ax = axes[1, 0]
-    ax.add_patch(plt.Rectangle((0, 0), N_ELEMENTS_PER_EDGE, N_ELEMENTS_PER_EDGE, fill=False, color="black"))
-    ax.scatter(fixed_x, fixed_y, marker="s", s=12, color="tab:blue", label="Fixed nodes", zorder=3)
+    ax.add_patch(plt.Rectangle((0, 0), N_ELEMENTS_PER_EDGE,
+                 N_ELEMENTS_PER_EDGE, fill=False, color="black"))
+    ax.scatter(fixed_x, fixed_y, marker="s", s=12,
+               color="tab:blue", label="Fixed nodes", zorder=3)
     arrow_length = 0.2 * N_ELEMENTS_PER_EDGE
     for node in load_nodes:
         fx, fy = f[2 * node], f[2 * node + 1]
@@ -445,7 +469,8 @@ def visualize_row(csv_file: str, row_index: int = 0, save_path: str | None = Non
 
     ax = axes[1, 1]
     ax.imshow(densities, cmap="gray_r", vmin=0, vmax=1, extent=extent)
-    ax.set_title(f"Optimized structure (volfrac target {volfrac:.3f}, actual {densities.mean():.3f})")
+    ax.set_title(
+        f"Optimized structure (volfrac target {volfrac:.3f}, actual {densities.mean():.3f})")
 
     fig.suptitle(f"{csv_file} - row {row_index}")
     fig.tight_layout()
@@ -455,6 +480,7 @@ def visualize_row(csv_file: str, row_index: int = 0, save_path: str | None = Non
     else:
         plt.show()
     return fig
+
 
 if __name__ == "__main__":
     generate_data()

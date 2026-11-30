@@ -4,6 +4,7 @@ from pathlib import Path
 
 LABELED_DATA_DIR = Path(__file__).resolve().parent / "labeled_data"
 
+
 @dataclass
 class Samples:
     fixed_dofs: np.ndarray
@@ -12,17 +13,21 @@ class Samples:
     strain_energies: np.ndarray
     densities: np.ndarray
     volume_fractions: np.ndarray
-    
-    
+
     # define addition for combining two Samples objects for convenience in augment_data function
+
     def __add__(self, other: "Samples") -> "Samples":
         return Samples(
-            fixed_dofs=np.concatenate([self.fixed_dofs, other.fixed_dofs], axis=0),
+            fixed_dofs=np.concatenate(
+                [self.fixed_dofs, other.fixed_dofs], axis=0),
             loads=np.concatenate([self.loads, other.loads], axis=0),
             stresses=np.concatenate([self.stresses, other.stresses], axis=0),
-            strain_energies=np.concatenate([self.strain_energies, other.strain_energies], axis=0),
-            densities=np.concatenate([self.densities, other.densities], axis=0),
-            volume_fractions=np.concatenate([self.volume_fractions, other.volume_fractions], axis=0)
+            strain_energies=np.concatenate(
+                [self.strain_energies, other.strain_energies], axis=0),
+            densities=np.concatenate(
+                [self.densities, other.densities], axis=0),
+            volume_fractions=np.concatenate(
+                [self.volume_fractions, other.volume_fractions], axis=0)
         )
 
 
@@ -43,12 +48,14 @@ def load_samples(directory: Path) -> Samples:
         densities=densities,
         volume_fractions=volume_fractions
     )
-    
+
+
 def save_samples(samples: Samples, path: Path):
     """Save the samples to the specified path"""
-    
-    assert path.resolve() != LABELED_DATA_DIR # prevent overwriting the original labeled data
-    
+
+    # prevent overwriting the original labeled data
+    assert path.resolve() != LABELED_DATA_DIR
+
     # safe in separate npy files for each attribute
     path.mkdir(parents=True, exist_ok=True)
     np.save(path / "fixed_dof.npy", samples.fixed_dofs)

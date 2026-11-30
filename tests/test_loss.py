@@ -33,7 +33,8 @@ def test_volume_fraction_loss_pairs_column_targets_by_sample():
 
 
 def test_volume_fraction_loss_on_density_images():
-    pred = torch.stack((torch.full((64, 64), 0.25), torch.full((64, 64), 0.75)))
+    pred = torch.stack((torch.full((64, 64), 0.25),
+                       torch.full((64, 64), 0.75)))
     target = torch.tensor([[0.25], [0.5]])
     assert VolumeFractionLoss()(pred, target).item() == 0.125
 
@@ -44,7 +45,8 @@ def test_modular_loss_uses_requested_volume_fraction():
     pred = torch.full((2, 64, 64), 0.5, requires_grad=True)
     target = torch.ones_like(pred)
     fractions = torch.tensor([[0.25], [0.5]])
-    loss = make_loss("mse_bmvf_equal")(pred, target, target_volume_fraction=fractions)
+    loss = make_loss("mse_bmvf_equal")(
+        pred, target, target_volume_fraction=fractions)
     assert loss.item() == pytest.approx((0.25 + 0.25 + 0.125) / 3)
     loss.backward()
     assert torch.isfinite(pred.grad).all()
@@ -72,7 +74,8 @@ def test_floating_material_loss():
 
 
 def test_modular_loss_normalizes_weights():
-    loss = ModularLoss(nn.ModuleList([nn.L1Loss(), nn.MSELoss()]), weights=[1, 3])
+    loss = ModularLoss(nn.ModuleList(
+        [nn.L1Loss(), nn.MSELoss()]), weights=[1, 3])
     assert loss(torch.tensor([0.5]), torch.tensor([0.0])).item() == 0.3125
 
 
@@ -82,7 +85,8 @@ def test_custom_loss_combines_base_and_auxiliary_losses():
     load = torch.tensor([[0.5, 0.0, 1.0, 0.0]])
     loss = CustomLoss(nn.L1Loss(), patch_size=64, auxiliary_loss_weight=0.25)
     expected = 1 + 0.25 * (0.5 + 1 / (64 * 64))
-    assert loss(pred, target, load, torch.tensor([0.5])).item() == pytest.approx(expected)
+    assert loss(pred, target, load, torch.tensor(
+        [0.5])).item() == pytest.approx(expected)
 
 
 def test_sinkhorn_loss():

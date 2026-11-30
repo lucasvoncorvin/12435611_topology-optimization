@@ -21,15 +21,20 @@ from src.utils import boundary_node_indices, collate_samples
 
 logger = logging.getLogger(__name__)
 
+
 @dataclass
 class SampleEvaluation:
     sample_id: int
-    rel_compliance_error_binary: float # all values either 1 or 0
-    rel_compliance_error_continuous: float # values in interval [0, 1] using penalization for intermediate values (compliance function in SIMP)
-    rel_volume_error: float # error in the volume fraction of the topology
-    density_error: float # measure for non-binary densities (values not equal to 0 or 1)
-    shape_overlap: float # intersection over union (IoU) between predicted and target topologies after rounding to binary values
-    
+    rel_compliance_error_binary: float  # all values either 1 or 0
+    # values in interval [0, 1] using penalization for intermediate values (compliance function in SIMP)
+    rel_compliance_error_continuous: float
+    rel_volume_error: float  # error in the volume fraction of the topology
+    # measure for non-binary densities (values not equal to 0 or 1)
+    density_error: float
+    # intersection over union (IoU) between predicted and target topologies after rounding to binary values
+    shape_overlap: float
+
+
 @dataclass
 class ModelEvaluation:
     SampleEvaluations: list[SampleEvaluation]
@@ -38,7 +43,8 @@ class ModelEvaluation:
         if not self.SampleEvaluations:
             raise ValueError("An evaluation needs at least one sample")
 
-        metric_names = [field.name for field in fields(SampleEvaluation) if field.name != "sample_id"]
+        metric_names = [field.name for field in fields(
+            SampleEvaluation) if field.name != "sample_id"]
         metric_values = [
             getattr(sample, metric_name)
             for sample in self.SampleEvaluations
@@ -71,21 +77,20 @@ class ModelEvaluation:
         if not np.isfinite(threshold):
             raise ValueError("threshold must be finite")
         return float((values > threshold).mean())
-    
+
     def save(self, path: Path):
         """Save the model evaluation to a file"""
         with open(path, "w") as f:
             json.dump(asdict(self), f)
-            
+
     @staticmethod
     def load(path: Path):
         """Load the model evaluation from a file"""
         with open(path, "r") as f:
             data = json.load(f)
-        sample_evaluations = [SampleEvaluation(**se) for se in data["SampleEvaluations"]]
+        sample_evaluations = [SampleEvaluation(
+            **se) for se in data["SampleEvaluations"]]
         return ModelEvaluation(SampleEvaluations=sample_evaluations)
-    
-    
 
 
 # todo: create a test for this
@@ -93,9 +98,9 @@ def compliance(densities, load, fixed_dofs):
     """Compute the compliance of a given topology"""
 
     #! this function was made in part by ai, to help me with all the non-deep-learning related maths / FEM
-    
+
     # convert to numpy arrays and check inputs first
-    
+
     if hasattr(densities, "detach"):
         densities = densities.detach().cpu().numpy()
     densities = np.asarray(densities, dtype=float)
@@ -106,18 +111,19 @@ def compliance(densities, load, fixed_dofs):
         load = load.detach().cpu().numpy()
     load = np.asarray(load, dtype=float).reshape(-1)
     if load.shape != (4,) or not np.isfinite(load).all():
-        raise ValueError("load must contain finite [x_normalized, y_normalized, fx, fy] values")
+        raise ValueError(
+            "load must contain finite [x_normalized, y_normalized, fx, fy] values")
     if np.any((load[:2] < 0) | (load[:2] > 1)):
         raise ValueError("normalized load coordinates must be between 0 and 1")
     load_x, load_y = (int(round(coordinate * 64)) for coordinate in load[:2])
     load_node = load_x * 65 + load_y
 
-
     fixed_dofs = np.asarray(fixed_dofs, dtype=float).reshape(-1)
     if not np.isfinite(fixed_dofs).all() or np.any(fixed_dofs != np.floor(fixed_dofs)):
-        raise ValueError("fixed_dofs must contain integer degree-of-freedom indices")
+        raise ValueError(
+            "fixed_dofs must contain integer degree-of-freedom indices")
     fixed_dofs = fixed_dofs.astype(int)
-    
+
     # check that the load node and fixed degrees of freedom are within the mesh boundaries
     nelx = nely = 64
     ndof = 2 * (nelx + 1) * (nely + 1)
@@ -130,11 +136,11 @@ def compliance(densities, load, fixed_dofs):
     force[2 * load_node:2 * load_node + 2] = load[2:]
     free_dofs = np.setdiff1d(np.arange(ndof), fixed_dofs)
     if free_dofs.size == 0 or not np.any(force[free_dofs]):
-        raise ValueError("the load must act on at least one free degree of freedom")
-
+        raise ValueError(
+            "the load must act on at least one free degree of freedom")
 
     # assemble the global stiffness matrix for the finite element modelq
-    
+
     element_matrix = lk_linear_elast_2d(
         E=1.0, nu=0.3, plane_stress=True, l=np.array([1.0, 1.0])
     )
@@ -143,7 +149,8 @@ def compliance(densities, load, fixed_dofs):
 
     element_densities = densities.T.reshape(-1)
     stiffness_scale = 1e-9 + (1.0 - 1e-9) * element_densities**3
-    element_stiffness = element_matrix[None, :, :] * stiffness_scale[:, None, None]
+    element_stiffness = element_matrix[None,
+                                       :, :] * stiffness_scale[:, None, None]
     global_stiffness = assemble_matrix(
         sK=element_stiffness.reshape(-1),
         iK=i_k,
@@ -157,28 +164,35 @@ def compliance(densities, load, fixed_dofs):
     reduced_stiffness = global_stiffness[free_dofs, :][:, free_dofs]
     displacement = spsolve(reduced_stiffness.tocsc(), force[free_dofs])
     if not np.isfinite(displacement).all():
-        raise np.linalg.LinAlgError("FEM solve produced non-finite displacements")
+        raise np.linalg.LinAlgError(
+            "FEM solve produced non-finite displacements")
 
-    return float(force[free_dofs] @ displacement) # compliance  = force^T * displacement
+    # compliance  = force^T * displacement
+    return float(force[free_dofs] @ displacement)
 
 # define evaluation functions for the vision transformer model
+
+
 def rel_compliance_error(predicted, target, load, fixed_dofs, binarify_densities=False):
     """Compute the error in compliance between the predicted and target topologies
-    
+
     predicted: predicted topology as a 64x64 tensor of material densities of 0 or 1
     target: target topology as a 64x64 tensor of material densities of 0 or 1
-    
+
     Returns the absolut relative compliance error as a scalar value (abs(c_predicted-c_target) / c_target)
     """
 
     if binarify_densities:
         predicted = predicted.round()
         target = target.round()
-    
-    c_predicted = compliance(densities=predicted, load=load, fixed_dofs=fixed_dofs)
+
+    c_predicted = compliance(
+        densities=predicted, load=load, fixed_dofs=fixed_dofs)
     c_target = compliance(densities=target, load=load, fixed_dofs=fixed_dofs)
-    
-    return min(abs(c_predicted - c_target) / c_target, 1) # max relative compliance error capped at 1
+
+    # max relative compliance error capped at 1
+    return min(abs(c_predicted - c_target) / c_target, 1)
+
 
 def density_error(predicted):
     """
@@ -187,8 +201,9 @@ def density_error(predicted):
     Returns an error indicating how far the predicted densities deviate from valid binary values (0 or 1).
     by comparing the predicted densities to their rounded (binary) values.
     """
-    
+
     return torch.abs(predicted - predicted.round()).mean()
+
 
 def shape_overlap(predicted, target):
     """
@@ -201,42 +216,45 @@ def shape_overlap(predicted, target):
     """
     predicted_binary = predicted.round()
     target_binary = target.to(predicted.device).round()
-    
+
     intersection = (predicted_binary * target_binary).sum()
     union = predicted_binary.sum() + target_binary.sum() - intersection
-    
+
     return (intersection / union).item() if union > 0 else 1.0
+
 
 def rel_volume_error(predicted, target_volume_fraction):
     """Compute the absolute error in material volume fraction between the predicted and target topologies"""
-    
+
     predicted_volume = (predicted.sum() / predicted.numel()).item()
-    
-    return abs(predicted_volume - target_volume_fraction) / target_volume_fraction # relative volume error
+
+    # relative volume error
+    return abs(predicted_volume - target_volume_fraction) / target_volume_fraction
+
 
 def evaluate_prediction(predicted, target, load, fixed_dofs, volume_fraction):
     """Evaluate a predicted topology against the target topology using multiple error metrics.
-    
-    
+
+
     Args:
         predicted: predicted topology as a 64x64 tensor of material densities between 0 and 1
         target: target topology as a 64x64 tensor of material densities between 0 and 1
-        
+
 
     Returns:
         A dictionary containing various error metrics for the predicted topology.
     """
-    
+
     # the purpose of this model is to accelerat topology optimization
     # to evaluate the results we have to evaluate
     # - physicality: densities other then 0 or 1 should be minimized
     #   -> we measure density and floating material
-    # - function: (as in inverse of stiffness). Since the goal of this type of topology optimization is to 
+    # - function: (as in inverse of stiffness). Since the goal of this type of topology optimization is to
     #   minimize compliance for a given material volume, the predicted topology should have a compliance close to the target compliance.
     #   -> we measure compliance error
     # - volume: the predicted topology should respect the target material volume.
     #   -> we measure volume error
-    
+
     return {
         "rel_compliance_error_binary": rel_compliance_error(predicted, target, load, fixed_dofs, binarify_densities=True),
         "rel_compliance_error_continuous": rel_compliance_error(predicted, target, load, fixed_dofs, binarify_densities=False),
@@ -244,18 +262,20 @@ def evaluate_prediction(predicted, target, load, fixed_dofs, volume_fraction):
         "rel_volume_error": float(rel_volume_error(predicted, volume_fraction)),
         "shape_overlap": float(shape_overlap(predicted, target)),
     }
-    
+
+
 def evaluate_model(model: torch.nn.Module, dataset: TODataset, sample_ids: list[int] | None = None):
-        
-    
+
     model.eval()
     model_tensor = next(model.parameters(), None)
     if model_tensor is None:
         model_tensor = next(model.buffers(), None)
-    device = model_tensor.device if model_tensor is not None else torch.device("cpu")
+    device = model_tensor.device if model_tensor is not None else torch.device(
+        "cpu")
 
     evaluations = []
-    ids_to_evaluate = sample_ids if sample_ids is not None else range(len(dataset))
+    ids_to_evaluate = sample_ids if sample_ids is not None else range(
+        len(dataset))
     with torch.no_grad():
         for i in ids_to_evaluate:
             logger.info(f"Evaluating sample {i}/{len(ids_to_evaluate)}")
@@ -265,11 +285,15 @@ def evaluate_model(model: torch.nn.Module, dataset: TODataset, sample_ids: list[
             predicted = model(model_batch).densities.squeeze(0)
             target = target_output.density
             # The dataset transforms the fields and physical parameters together, so evaluate in that frame.
-            load = torch.cat((model_input.load_position, model_input.load_vector)).numpy()
-            load[3] *= -1  # Convert image-space y (down) to the FEM y direction (up).
+            load = torch.cat((model_input.load_position,
+                             model_input.load_vector)).numpy()
+            # Convert image-space y (down) to the FEM y direction (up).
+            load[3] *= -1
             boundary_nodes = np.asarray(boundary_node_indices())
-            fixed_nodes = boundary_nodes[model_input.boundary_conditions.bool().numpy()]
-            fixed_dofs = np.column_stack((2 * fixed_nodes, 2 * fixed_nodes + 1)).reshape(-1)
+            fixed_nodes = boundary_nodes[model_input.boundary_conditions.bool(
+            ).numpy()]
+            fixed_dofs = np.column_stack(
+                (2 * fixed_nodes, 2 * fixed_nodes + 1)).reshape(-1)
 
             evaluation_tuple = evaluate_prediction(
                 predicted,
@@ -284,11 +308,9 @@ def evaluate_model(model: torch.nn.Module, dataset: TODataset, sample_ids: list[
                     **evaluation_tuple
                 )
             )
-            
 
     res = ModelEvaluation(SampleEvaluations=evaluations)
-        
-    
+
     return res
 
 
@@ -302,12 +324,11 @@ def same_weights(a: dict | None, b: dict | None) -> bool:
 def main():
     project_root = Path(__file__).parent.parent
     n_samples = None
-    
-    
+
     # TODO: Set the dataset and checkpoint path for evaluation
-    #*#####################################
+    # *#####################################
     # n_samples = 250  # comment this line to use all samples
-    mode = Mode.TEST # TEST, VALIDATE
+    mode = Mode.TEST  # TEST, VALIDATE
     checkpoint_path = (
         project_root
         / "trainings"
@@ -315,15 +336,14 @@ def main():
         / "adam_0.001_ReduceLROnPlateau_mse_bmvf_equal_datt0.1_dmlp0.1"
         / "best.pth"
     )
-    #*#####################################
-    
-    
+    # *#####################################
+
     if not checkpoint_path.is_file():
         raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
-    
+
     logger.info(f"Loading checkpoint from {checkpoint_path}")
     checkpoint = Checkpoint.load(checkpoint_path)
-    
+
     # store a snapshot of the evaluated weights, so the evaluation stays tied to them even if training later overwrites the original
     eval_dir = checkpoint_path.parent / f"eval_epoch{checkpoint.epoch}"
     logger.info(f"Using evaluation directory {eval_dir}")
@@ -340,7 +360,7 @@ def main():
     else:
         logger.info(f"Saving checkpoint snapshot to {snapshot_path}")
         checkpoint.save(snapshot_path)
-    
+
     model = checkpoint.get_model()
     # load dataset
     npz_path = project_root / "data" / "processed" / "topopt_data.npz"
@@ -349,18 +369,18 @@ def main():
         npz_path,
         mode=mode,
         input_scaling=checkpoint.training_config.input_scaling,
-        orientation=orientation_for_evaluation(checkpoint.training_config.orientation),
+        orientation=orientation_for_evaluation(
+            checkpoint.training_config.orientation),
     )
-    
-    
+
     np.random.seed(42)
     sample_ids = None if n_samples is None else list(range(n_samples))
-    
-    
+
     # define the path to save the evaluation results
     sample_limit = "all" if sample_ids is None else len(sample_ids)
-    save_path = eval_dir / f"eval_epoch{checkpoint.epoch}_{sample_limit}_{mode}.json"
-    
+    save_path = eval_dir / \
+        f"eval_epoch{checkpoint.epoch}_{sample_limit}_{mode}.json"
+
     # evaluate the model on the selected samples and save the evaluation results
     res: ModelEvaluation = evaluate_model(
         model,
@@ -368,11 +388,11 @@ def main():
         sample_ids=sample_ids,
     )
     res.save(save_path)
-    
+
     print(f"Evaluation results saved to: {save_path}")
     print(f"results:\n{res.summary()}")
-    
-    
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     main()

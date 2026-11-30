@@ -7,9 +7,10 @@ import pandas as pd
 from pathlib import Path
 import json
 
+
 def process_csv(csv_file: Path):
 
-    # divide the dataset into training, validation and testing sets 
+    # divide the dataset into training, validation and testing sets
     # and store in separate npy files
 
     # set the ratios for training, validation and testing sets
@@ -20,16 +21,20 @@ def process_csv(csv_file: Path):
 
     # load and convert from string to floats
     print("Processing stresses")
-    stresses = np.stack([json.loads(sample) for sample in data['stresses']]).astype(np.float32).transpose(0, 2, 1)
+    stresses = np.stack([json.loads(sample) for sample in data['stresses']]).astype(
+        np.float32).transpose(0, 2, 1)
     print("Stresses processed: ", stresses.shape)
     print("Processing strain energy densities")
-    strain_energy_densities = np.stack([json.loads(sample) for sample in data['strain_energy_densities']]).astype(np.float32).transpose(0, 2, 1)
+    strain_energy_densities = np.stack([json.loads(
+        sample) for sample in data['strain_energy_densities']]).astype(np.float32).transpose(0, 2, 1)
     print("Strain energy densities processed: ", strain_energy_densities.shape)
     volume_fractions = np.asarray(data['volfrac'], dtype=np.float32)
     print("Volume fractions processed: ", volume_fractions.shape)
-    loads = np.stack([json.loads(sample) for sample in data['f']]).astype(np.float32)
+    loads = np.stack([json.loads(sample)
+                     for sample in data['f']]).astype(np.float32)
     print("Loads processed: ", loads.shape)
-    fixed_dofs = np.empty(len(data), dtype=object) # fixed_dofs have variable length
+    # fixed_dofs have variable length
+    fixed_dofs = np.empty(len(data), dtype=object)
     for i, sample in enumerate(data["fixed_dofs"]):
         fixed_dofs[i] = np.asarray(json.loads(sample), dtype=np.int64)
     print("Fixed DOFs processed: ", fixed_dofs.shape)
@@ -42,23 +47,23 @@ def process_csv(csv_file: Path):
         for sample in data["densities"]
     ])
     print("Densities processed: ", densities.shape)
-    
-    
+
     lengths = np.array([len(d) for d in fixed_dofs], dtype=np.int64)
-    offsets = np.concatenate([[0], np.cumsum(lengths)])   # sample i = flat[offsets[i]:offsets[i+1]]
+    # sample i = flat[offsets[i]:offsets[i+1]]
+    offsets = np.concatenate([[0], np.cumsum(lengths)])
     fixed_dofs_flat = np.concatenate(fixed_dofs)
 
     out_file = csv_file.parent.parent / "processed" / "topopt_data.npz"
     out_file.parent.mkdir(exist_ok=True)
     np.savez(out_file,
-            stresses=stresses,
-            strain_energy_densities=strain_energy_densities,
-            volume_fractions=volume_fractions,
-            loads=loads,
-            fixed_dofs_flat=fixed_dofs_flat,
-            fixed_dofs_offsets=offsets,
-            densities=densities)
-    
+             stresses=stresses,
+             strain_energy_densities=strain_energy_densities,
+             volume_fractions=volume_fractions,
+             loads=loads,
+             fixed_dofs_flat=fixed_dofs_flat,
+             fixed_dofs_offsets=offsets,
+             densities=densities)
+
 
 if __name__ == "__main__":
     csv_file = Path(__file__).resolve().parent / "raw_data" / "topopt_data.csv"

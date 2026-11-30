@@ -16,7 +16,7 @@ checkpoint = (
     / "adam_0.001_ReduceLROnPlateau_mse_bmvf_equal_datt0.1_dmlp0.1"
     / "best.pth"
 )
-tag = "0.1.0" #? what does semantic versioning even mean for Deep Learning models?
+tag = "0.1.0"  # ? what does semantic versioning even mean for Deep Learning models?
 
 if not checkpoint.is_file():
     print(f"ALARM: Checkpoint not found: {checkpoint}")

@@ -12,7 +12,7 @@ from .utils import boundary_node_indices, coordinates_to_idx, normalize_sample
 
 def build_model_input(load_position, load_vector, boundary_conditions, volume_fraction) -> ModelInput:
     """Compute the input stress and strain energy distributions and create a raw ModelInput.
-    
+
     Args:
         load_position: The position where the load is applied. [x, y] normalized coordinates.
         load_vector: The vector representing the applied load. [fx, fy] components.
@@ -21,22 +21,28 @@ def build_model_input(load_position, load_vector, boundary_conditions, volume_fr
 
     Returns:
         A ModelInput instance containing the computed stress and strain energy distributions.
-    
+
     """
 
     load_position = torch.as_tensor(load_position, dtype=torch.float32)
     load_vector = torch.as_tensor(load_vector, dtype=torch.float32)
-    boundary_conditions = torch.as_tensor(boundary_conditions, dtype=torch.float32)
-    volume_fraction = torch.as_tensor(volume_fraction, dtype=torch.float32).reshape(1)
-    
+    boundary_conditions = torch.as_tensor(
+        boundary_conditions, dtype=torch.float32)
+    volume_fraction = torch.as_tensor(
+        volume_fraction, dtype=torch.float32).reshape(1)
+
     # compute distributions
     node = coordinates_to_idx(*load_position.tolist(), normalized=True)
     force = np.zeros((2 * 65 * 65, 1))
-    force[2 * node:2 * node + 2, 0] = (load_vector[0].item(), -load_vector[1].item())
-    fixed_nodes = np.asarray(boundary_node_indices())[boundary_conditions.bool().numpy()]
-    fixed_dofs = np.column_stack((2 * fixed_nodes, 2 * fixed_nodes + 1)).reshape(-1)
-    stress, strain_energy = _generate_stress_and_strain_distribution(_get_bcs(force, fixed_dofs))
-    
+    force[2 * node:2 * node + 2,
+          0] = (load_vector[0].item(), -load_vector[1].item())
+    fixed_nodes = np.asarray(boundary_node_indices())[
+        boundary_conditions.bool().numpy()]
+    fixed_dofs = np.column_stack(
+        (2 * fixed_nodes, 2 * fixed_nodes + 1)).reshape(-1)
+    stress, strain_energy = _generate_stress_and_strain_distribution(
+        _get_bcs(force, fixed_dofs))
+
     # create ModelInput instance
     return ModelInput(
         load_position=load_position,
@@ -47,12 +53,14 @@ def build_model_input(load_position, load_vector, boundary_conditions, volume_fr
         strain_energy=torch.from_numpy(strain_energy.T.copy()).float()
     )
 
+
 def preprocess_sample(sample: ModelInput) -> tuple[BatchModelInput, int, bool]:
     """Scale input and normalize orientation."""
-    
+
     # Scale stress and strain energy fields using log1p
-    sample = replace(sample, stress=torch.log1p(sample.stress), strain_energy=torch.log1p(sample.strain_energy))
-    
+    sample = replace(sample, stress=torch.log1p(sample.stress),
+                     strain_energy=torch.log1p(sample.strain_energy))
+
     # Normalize Orientation
     rotation, mirrored, sample, _ = normalize_sample(sample)
 

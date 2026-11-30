@@ -30,6 +30,7 @@ class Mode(StrEnum):
     VALIDATE = "val"
     TEST = "test"
 
+
 class TODataset(Dataset):
     def __init__(
         self,
@@ -56,13 +57,14 @@ class TODataset(Dataset):
         )
         self.normalization_angles: list[int] = []
         self.normalization_chiralities: list[bool] = []
-        
-        logger.info(f"Initializing Dataset with path {npz_path} in mode {mode}")
-        
+
+        logger.info(
+            f"Initializing Dataset with path {npz_path} in mode {mode}")
+
         logger.info("Reading NPZ data")
         with np.load(npz_path) as data:
             logger.info(f"Data loaded:\n{data.files}")
-            
+
             # since data in the csv is randomly ordered we just can split it by counting from the top
             loads = data["loads"]
             n_total = len(loads)
@@ -83,7 +85,8 @@ class TODataset(Dataset):
                 raise ValueError(f"Unknown mode: {mode}")
 
             stresses = torch.from_numpy(data["stresses"][start:stop])
-            strain_energies = torch.from_numpy(data["strain_energy_densities"][start:stop])
+            strain_energies = torch.from_numpy(
+                data["strain_energy_densities"][start:stop])
             if input_scaling == "log1p":
                 # Compress the highly skewed distributions before passing them to the model.
                 stresses = torch.log1p(stresses)
@@ -96,14 +99,16 @@ class TODataset(Dataset):
 
         self.samples = []
         for i, load in enumerate(loads):
-            
-            load_position = torch.tensor(idx_to_coordinates(int(load[0]), normalize=True)) # divide by 64 to normalize coordinates to [0, 1] range
-            load_direction = torch.tensor([load[1], -load[2]]) # topoptlab fy points up, flip to image convention (y down)
+
+            # divide by 64 to normalize coordinates to [0, 1] range
+            load_position = torch.tensor(
+                idx_to_coordinates(int(load[0]), normalize=True))
+            # topoptlab fy points up, flip to image convention (y down)
+            load_direction = torch.tensor([load[1], -load[2]])
             fixed_dofs = fixed_dofs_flat[offsets[i]:offsets[i + 1]]
-            
+
             boundary_conditions = encode_boundary_conditions(fixed_dofs)
 
-            
             input = ModelInput(
                 stress=stresses[i],
                 strain_energy=strain_energies[i],
@@ -115,19 +120,20 @@ class TODataset(Dataset):
             output = ModelOutput(
                 density=densities[i]
             )
-            
+
             if self.orientation == "normalized":
-                rotation, mirrored, input, output = normalize_sample(input, output)
+                rotation, mirrored, input, output = normalize_sample(
+                    input, output)
             else:
                 rotation, mirrored = 0, False
             assert output is not None
-            
+
             self.normalization_angles.append(rotation)
             self.normalization_chiralities.append(mirrored)
             self.samples.append(Sample(input=input, output=output))
-            
+
         logger.info("Dataset initialized successfully")
-    
+
     def __len__(self):
         return len(self.samples)
 
@@ -142,6 +148,7 @@ class TODataset(Dataset):
             sample.input, sample.output, n_rotations=rotations
         )
         if mirrored:
-            model_input, model_output = mirror_sample(model_input, model_output)
+            model_input, model_output = mirror_sample(
+                model_input, model_output)
         assert model_output is not None
         return model_input, model_output
