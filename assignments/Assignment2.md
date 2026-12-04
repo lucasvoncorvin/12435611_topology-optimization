@@ -99,6 +99,7 @@ The best-performing model is quite a unspectacular Vision Transformer (ViT) as d
 Additionally, in preprocessing (not provided directly by users):
 - 2-channel image representing the stress and strain energy for fully occupied space
 
+The dataset I generated contains 30 000 samples with these input and output configurations. It is available at https://github.com/lucasvoncorvin/12435611_topology-optimization/releases/tag/dataset-v1
 
 
 See the two visualizations below, the first one was taken from [1]. The second one is my own basic input visualization.
@@ -112,14 +113,13 @@ See the two visualizations below, the first one was taken from [1]. The second o
 ![Output visualization](Assignment2_files/output.png)
 
 
-
 **Training**
 
-I trained it using the Adam optimizer with a learning rate of 0.001 and a ReduceLROnPlateau scheduler. The loss function was a equally weighted sum of 3 different loss functions: 
+For training, I used a 80, 10, 10, split for the training, validation, and test sets respectively from the self generated dataset available at https://github.com/lucasvoncorvin/12435611_topology-optimization/releases/tag/dataset-v1. I trained it using the Adam optimizer with a learning rate of 0.001 and a ReduceLROnPlateau scheduler. The loss function was a equally weighted sum of 3 different loss functions: 
     - Mean Squared Error (Penalizes pixel-wise differences between the predicted and target densities)
     - Volume fraction error (defined in src/loss.py: VolumeFractionLoss, penalizes deviations of the predicted volume fraction from the target volume fraction)
     - Binary Mismatch error (defined in src/loss.py: BinaryMismatchLoss, this error measures how far the predicted densities deviate from valid binary values 0 or 1, compared to the deviation of the target densities)
-The stress and strain energy input fields were further scaled using log1p(x) (= ln(1 + x)) before training and inference. This compresses large values, so that extreme values do not dominate the input range. Furthermore, a key aspect of training and also the single best improvement I came up with, was the normalization of the input image orientation. Since we only define one load at a time in the dataset and the load is probably the main defining factor for the optimal structure, I rotated and mirrored the input images to a normalized orientation. Namely, I set the load position to alway be on the top boundary, on the left half of the image. This way I could avoid expensive data augmentation and improve training efficiency. For inference the input images is therefore first normalized in the same way before being fed into the model. The output is then transformed back to its original orientation.
+The stress and strain energy input fields were further scaled using log1p(x) (= ln(1 + x)) before training and inference. This compresses large values, so that extreme values do not dominate the input range. Furthermore, a key aspect of training and also the single best improvement I came up with, was the normalization of the input image orientation. Since we only define one load at a time in the dataset and the load is probably the main defining factor for the optimal structure, I rotated and mirrored the input images to a normalized orientation. Namely, I set the load position to always be on the top boundary, on the left half of the image. This way I could avoid expensive data augmentation and improve training efficiency. For inference the input images is therefore first normalized in the same way before being fed into the model. The output is then transformed back to its original orientation.
 
 The model was trained for 637 epochs, with dropout at various layers, with a dropout rate of 0.1. In the table below, you can see the key performance metrics of the best-performing model. I also include the target values in parentheses where applicable.
 

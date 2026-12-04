@@ -39,6 +39,8 @@ Then open the demo.ipynb notebook in the root directory to try out the model.
 
 ### Generating Training Data
 
+**Note:** The dataset I used is available at [here](https://github.com/lucasvoncorvin/12435611_topology-optimization/releases/tag/dataset-v1)
+
 Before you can train any model, you need to generate training data. The script for generating the raw training data is located at `src/generate_data.py`. You can run it with the following command:
 ```bash
 python -m data.generate_data
