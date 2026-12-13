@@ -135,7 +135,7 @@ The model was trained for 637 epochs, with dropout at various layers, with a dro
 | Density Error | 0.21% | 0.20% |
 
 
-We can see the that the model performs very well across all key metrics. It actually exceeds the expectations for our model by far and even outperforms the models found in the literature for similar tasks, as noted in [Evaluation](#evaluation). It is so good, in fact, that I suspected I did something wrong and spent a considerable amount of time trying to find out where I might have made a mistake or overlooked something, however, I could not confirm any issues. Furthermore, my model has much fewer parameter (1 341 568 vs ~5M) then the most comparable model in [1]. A detailed discussion will follow in the final report.
+We can see the that the model performs very well across all key metrics. It actually exceeds the expectations for our model by far and even outperforms the state of the art models found in the literature for the selected metrics, as noted in [Evaluation](#evaluation). It is so good, in fact, that I suspected I did something wrong and spent a considerable amount of time trying to find out where I might have made a mistake or overlooked something, however, I could not confirm any issues. Furthermore, my model has much fewer parameter (1 341 568 vs ~5M) then the most comparable model in [1]. A detailed discussion will follow in the final report.
 
 Below you can see a few sample predictions made by the model.
 
