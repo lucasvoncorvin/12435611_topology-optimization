@@ -12,6 +12,8 @@ This repository contains the project elaborate in the course "Applied Deep Learn
 
 ### Quick Start
 
+Before starting, you might want to check out a sample application [here](https://huggingface.co/spaces/chikiluki/vit-topology-optimization) to see the model in action. Alternatively follow the steps below and then run python -m app.py to launch the application locally.
+
 For quickly setting up and getting to know this project, follow these steps:
 
 1. Clone the repository:
@@ -31,11 +33,11 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-1. Run the Jupyter notebook for the demo:
+1. Run the Jupyter notebook for the demo (optional):
 ```bash
 jupyter notebook
 ```
-Then open the demo.ipynb notebook in the root directory to try out the model.
+Then open the demo.ipynb notebook in the root directory for a quick introduction.
 
 ### Generating Training Data
 
